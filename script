@@ -1,0 +1,948 @@
+--[[
+    ╔══════════════════════════════════════╗
+    ║  TROLL GUI — Adopt and Raise         ║
+    ║  Matcha LuaVM | Drawing-Based UI     ║
+    ║  F4 = Toggle GUI                     ║
+    ╚══════════════════════════════════════╝
+]]
+
+-- ══════════════════════════════════════
+--  CORE REFS
+-- ══════════════════════════════════════
+local Players   = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local lp        = Players.LocalPlayer
+local cam       = Workspace.CurrentCamera
+local running   = true
+
+local function tryGet(i,p) local o,v=pcall(function() return i[p] end) return o and v or nil end
+local function trySet(i,p,v) local o=pcall(function() i[p]=v end) return o end
+local function getRoot()
+    local c=tryGet(lp,"Character")
+    return c and c:FindFirstChild("HumanoidRootPart")
+end
+local function getHum()
+    local c=tryGet(lp,"Character")
+    return c and c:FindFirstChildOfClass("Humanoid")
+end
+local function dist3(a,b) return math.sqrt((a.X-b.X)^2+(a.Y-b.Y)^2+(a.Z-b.Z)^2) end
+
+-- ══════════════════════════════════════
+--  STATE
+-- ══════════════════════════════════════
+local STATE = {
+    guiOpen     = true,
+    fly         = false,
+    noclip      = false,
+    speed       = false,
+    infJump     = false,
+    godMode     = false,
+    ghost       = false,
+    esp         = false,
+    orbit       = false,
+    stalker     = false,
+    giant       = false,
+    tiny        = false,
+    invisible   = false,
+    spinBot     = false,
+    blink       = false,
+    trail       = false,
+    
+    flySpeed    = 2.5,
+    speedMult   = 3.0,
+    orbitRadius = 10,
+    orbitSpeed  = 3,
+    stalkerDist = 8,
+    targetPlayer= nil,
+    spinAngle   = 0,
+    trailParts  = {},
+}
+
+-- ══════════════════════════════════════
+--  KEY CODES (Windows VK)
+-- ══════════════════════════════════════
+local VK = {
+    W=0x57, A=0x41, S=0x53, D=0x44,
+    SPACE=0x20, LSHIFT=0xA0, LCTRL=0xA2,
+    F4=0x73, F1=0x70, F2=0x71, F3=0x72,
+    UP=0x26, DOWN=0x28, LEFT=0x25, RIGHT=0x27,
+    Q=0x51, E=0x45, R=0x52,
+}
+
+-- ══════════════════════════════════════
+--  LOCATIONS (from probe data)
+-- ══════════════════════════════════════
+local LOCATIONS = {
+    {"Spawn Hub",       Vector3.new(212.8, 12, 10.9)},
+    {"Hospital",        Vector3.new(79.3, 12, -348.9)},
+    {"School",          Vector3.new(207.6, 12, -399)},
+    {"Police Station",  Vector3.new(178.3, 12, 357)},
+    {"Arcade",          Vector3.new(343.5, 12, -469.7)},
+    {"Pet Centre",      Vector3.new(80, 12, 337)},
+    {"Adoption Centre", Vector3.new(37.4, 12, 293)},
+    {"Donut Shop",      Vector3.new(334.3, 12, -82.1)},
+    {"Playground",      Vector3.new(179.2, 12, 4.1)},
+    {"Morph Board",     Vector3.new(207.6, 12, -382.9)},
+    {"Transport Dock",  Vector3.new(-82.6, 12, 289.9)},
+    {"Police Cars",     Vector3.new(238.1, 12, 405.9)},
+    {"Beach",           Vector3.new(-44.4, 8, -281.6)},
+    {"Big Slide",       Vector3.new(300, 40, -168)},
+    {"Sky Box",         Vector3.new(200, 500, 0)},
+}
+
+-- ══════════════════════════════════════
+--  DRAWING UI SYSTEM
+-- ══════════════════════════════════════
+local allDrawings = {}
+
+local function D(dtype, props)
+    local d = Drawing.new(dtype)
+    for k,v in pairs(props) do d[k] = v end
+    allDrawings[#allDrawings+1] = d
+    return d
+end
+
+-- panel state
+local PNL = { x=120, y=80, w=340, h=420, tab=1, dragging=false, dragOX=0, dragOY=0 }
+local TABS = {"Move","Teleport","Players","Troll","Visual"}
+local TAB_H = 24
+local BTN_H = 26
+local BTN_PAD = 3
+local TITLE_H = 28
+
+local panelDrawings = {}
+local buttonDefs = {}    -- {tab, label, stateKey or callback, drawing, labelDraw}
+local tabDrawings = {}
+local locBtnDrawings = {}
+local playerBtnDrawings = {}
+
+-- colors
+local C = {
+    bg      = Color3.fromRGB(18, 18, 24),
+    border  = Color3.fromRGB(80, 200, 140),
+    title   = Color3.fromRGB(80, 255, 160),
+    tabOn   = Color3.fromRGB(50, 180, 120),
+    tabOff  = Color3.fromRGB(35, 35, 45),
+    btnOff  = Color3.fromRGB(30, 30, 40),
+    btnOn   = Color3.fromRGB(40, 160, 100),
+    btnHov  = Color3.fromRGB(45, 45, 60),
+    textOn  = Color3.fromRGB(255, 255, 255),
+    textOff = Color3.fromRGB(180, 180, 190),
+    accent  = Color3.fromRGB(255, 80, 80),
+}
+
+local function buildUI()
+    -- background
+    panelDrawings.bg = D("Square", {
+        Position=Vector2.new(PNL.x, PNL.y), Size=Vector2.new(PNL.w, PNL.h),
+        Color=C.bg, Filled=true, Transparency=0.85, Visible=true, ZIndex=200
+    })
+    panelDrawings.border = D("Square", {
+        Position=Vector2.new(PNL.x, PNL.y), Size=Vector2.new(PNL.w, PNL.h),
+        Color=C.border, Filled=false, Visible=true, ZIndex=201
+    })
+    -- title bar
+    panelDrawings.titleBar = D("Square", {
+        Position=Vector2.new(PNL.x, PNL.y), Size=Vector2.new(PNL.w, TITLE_H),
+        Color=C.border, Filled=true, Transparency=0.7, Visible=true, ZIndex=202
+    })
+    panelDrawings.titleText = D("Text", {
+        Text="TROLL GUI  [F4 hide]", Position=Vector2.new(PNL.x+PNL.w/2, PNL.y+4),
+        Color=Color3.fromRGB(0,0,0), Font=Drawing.Fonts.SystemBold, Size=14,
+        Outline=false, Center=true, Visible=true, ZIndex=203
+    })
+    -- tabs
+    local tabW = math.floor(PNL.w / #TABS)
+    for i, tName in pairs(TABS) do
+        local tx = PNL.x + (i-1)*tabW
+        local ty = PNL.y + TITLE_H
+        local bg = D("Square", {
+            Position=Vector2.new(tx, ty), Size=Vector2.new(tabW, TAB_H),
+            Color=(i==PNL.tab) and C.tabOn or C.tabOff, Filled=true, Visible=true, ZIndex=202
+        })
+        local txt = D("Text", {
+            Text=tName, Position=Vector2.new(tx+tabW/2, ty+4),
+            Color=C.textOn, Font=Drawing.Fonts.System, Size=12,
+            Outline=true, Center=true, Visible=true, ZIndex=203
+        })
+        tabDrawings[i] = {bg=bg, txt=txt, x=tx, y=ty, w=tabW, h=TAB_H}
+    end
+end
+
+-- ══════════════════════════════════════
+--  BUTTON DEFINITIONS PER TAB
+-- ══════════════════════════════════════
+local function getTabButtons(tab)
+    if tab == 1 then -- Move
+        return {
+            {label="Fly [WASD+Space/Shift]", key="fly"},
+            {label="Noclip", key="noclip"},
+            {label="Speed Boost", key="speed"},
+            {label="Infinite Jump", key="infJump"},
+            {label="Blink TP [look dir]", key="blink"},
+            {label="Fly Speed +", action="flyUp"},
+            {label="Fly Speed -", action="flyDown"},
+        }
+    elseif tab == 2 then -- Teleport
+        return "locations"
+    elseif tab == 3 then -- Players
+        return "players"
+    elseif tab == 4 then -- Troll
+        return {
+            {label="Giant", key="giant"},
+            {label="Tiny", key="tiny"},
+            {label="Invisible", key="invisible"},
+            {label="Ghost [fly+noclip+invis]", key="ghost"},
+            {label="God Mode", key="godMode"},
+            {label="Orbit Target", key="orbit"},
+            {label="Stalker Mode", key="stalker"},
+            {label="SpinBot", key="spinBot"},
+            {label="Trail Lines", key="trail"},
+            {label="Ragdoll Launch", action="launch"},
+            {label="Reset Character", action="reset"},
+        }
+    elseif tab == 5 then -- Visual
+        return {
+            {label="Player ESP", key="esp"},
+        }
+    end
+    return {}
+end
+
+-- ══════════════════════════════════════
+--  RENDER BUTTONS
+-- ══════════════════════════════════════
+local currentButtons = {} -- {x,y,w,h,key,action,bgDraw,txtDraw}
+
+local function clearButtons()
+    for _, b in pairs(currentButtons) do
+        pcall(function() b.bgDraw.Visible = false end)
+        pcall(function() b.txtDraw.Visible = false end)
+    end
+    currentButtons = {}
+end
+
+local function renderButtons()
+    clearButtons()
+    local defs = getTabButtons(PNL.tab)
+    local startY = PNL.y + TITLE_H + TAB_H + 6
+    local bx = PNL.x + 6
+    local bw = PNL.w - 12
+
+    if defs == "locations" then
+        for i, loc in pairs(LOCATIONS) do
+            local by = startY + (i-1)*(BTN_H + BTN_PAD)
+            if by + BTN_H > PNL.y + PNL.h - 4 then break end
+            local bg = D("Square", {
+                Position=Vector2.new(bx, by), Size=Vector2.new(bw, BTN_H),
+                Color=C.btnOff, Filled=true, Visible=true, ZIndex=204
+            })
+            local txt = D("Text", {
+                Text=loc[1], Position=Vector2.new(bx+bw/2, by+5),
+                Color=C.textOff, Font=Drawing.Fonts.System, Size=12,
+                Outline=true, Center=true, Visible=true, ZIndex=205
+            })
+            currentButtons[#currentButtons+1] = {
+                x=bx,y=by,w=bw,h=BTN_H,
+                action="tp_loc", locIdx=i,
+                bgDraw=bg, txtDraw=txt
+            }
+        end
+        return
+    end
+
+    if defs == "players" then
+        local plist = Players:GetPlayers()
+        for i, p in pairs(plist) do
+            local by = startY + (i-1)*(BTN_H + BTN_PAD)
+            if by + BTN_H > PNL.y + PNL.h - 4 then break end
+            local isTarget = (STATE.targetPlayer == p)
+            local bg = D("Square", {
+                Position=Vector2.new(bx, by), Size=Vector2.new(bw, BTN_H),
+                Color=isTarget and C.accent or C.btnOff, Filled=true, Visible=true, ZIndex=204
+            })
+            local pChar = tryGet(p, "Character")
+            local pRoot = pChar and pChar:FindFirstChild("HumanoidRootPart")
+            local dStr = ""
+            if pRoot then
+                local myRoot = getRoot()
+                if myRoot then
+                    local pp = tryGet(pRoot,"Position")
+                    local mp = tryGet(myRoot,"Position")
+                    if pp and mp then dStr = " [" .. math.floor(dist3(pp,mp)) .. "m]" end
+                end
+            end
+            local txt = D("Text", {
+                Text=p.Name .. dStr, Position=Vector2.new(bx+6, by+5),
+                Color=C.textOn, Font=Drawing.Fonts.System, Size=12,
+                Outline=true, Center=false, Visible=true, ZIndex=205
+            })
+            -- TP button on right side
+            local tpW = 40
+            local tpBg = D("Square", {
+                Position=Vector2.new(bx+bw-tpW-2, by+2), Size=Vector2.new(tpW, BTN_H-4),
+                Color=C.tabOn, Filled=true, Visible=true, ZIndex=206
+            })
+            local tpTxt = D("Text", {
+                Text="TP", Position=Vector2.new(bx+bw-tpW/2-2, by+5),
+                Color=Color3.fromRGB(0,0,0), Font=Drawing.Fonts.SystemBold, Size=11,
+                Outline=false, Center=true, Visible=true, ZIndex=207
+            })
+            currentButtons[#currentButtons+1] = {
+                x=bx,y=by,w=bw-tpW-6,h=BTN_H,
+                action="select_player", playerObj=p,
+                bgDraw=bg, txtDraw=txt
+            }
+            currentButtons[#currentButtons+1] = {
+                x=bx+bw-tpW-2, y=by+2, w=tpW, h=BTN_H-4,
+                action="tp_player", playerObj=p,
+                bgDraw=tpBg, txtDraw=tpTxt
+            }
+        end
+        return
+    end
+
+    -- normal toggle/action buttons
+    for i, def in pairs(defs) do
+        local by = startY + (i-1)*(BTN_H + BTN_PAD)
+        if by + BTN_H > PNL.y + PNL.h - 4 then break end
+        local isOn = def.key and STATE[def.key]
+        local bg = D("Square", {
+            Position=Vector2.new(bx, by), Size=Vector2.new(bw, BTN_H),
+            Color=isOn and C.btnOn or C.btnOff, Filled=true, Visible=true, ZIndex=204
+        })
+        local statusTxt = ""
+        if def.key == "fly" then statusTxt = "  [" .. string.format("%.1f", STATE.flySpeed) .. "x]" end
+        local txt = D("Text", {
+            Text=(isOn and "[ON] " or "") .. def.label .. statusTxt,
+            Position=Vector2.new(bx+8, by+5),
+            Color=isOn and C.textOn or C.textOff,
+            Font=Drawing.Fonts.System, Size=12,
+            Outline=true, Center=false, Visible=true, ZIndex=205
+        })
+        currentButtons[#currentButtons+1] = {
+            x=bx, y=by, w=bw, h=BTN_H,
+            key=def.key, action=def.action,
+            bgDraw=bg, txtDraw=txt
+        }
+    end
+end
+
+-- ══════════════════════════════════════
+--  UI VISIBILITY
+-- ══════════════════════════════════════
+local function setUIVisible(vis)
+    for _, d in pairs(panelDrawings) do pcall(function() d.Visible = vis end) end
+    for _, t in pairs(tabDrawings) do
+        pcall(function() t.bg.Visible = vis end)
+        pcall(function() t.txt.Visible = vis end)
+    end
+    for _, b in pairs(currentButtons) do
+        pcall(function() b.bgDraw.Visible = vis end)
+        pcall(function() b.txtDraw.Visible = vis end)
+    end
+end
+
+local function repositionUI()
+    panelDrawings.bg.Position = Vector2.new(PNL.x, PNL.y)
+    panelDrawings.border.Position = Vector2.new(PNL.x, PNL.y)
+    panelDrawings.titleBar.Position = Vector2.new(PNL.x, PNL.y)
+    panelDrawings.titleText.Position = Vector2.new(PNL.x+PNL.w/2, PNL.y+4)
+    local tabW = math.floor(PNL.w / #TABS)
+    for i, t in pairs(tabDrawings) do
+        t.x = PNL.x + (i-1)*tabW
+        t.y = PNL.y + TITLE_H
+        t.bg.Position = Vector2.new(t.x, t.y)
+        t.txt.Position = Vector2.new(t.x+tabW/2, t.y+4)
+    end
+end
+
+-- ══════════════════════════════════════
+--  CLICK HANDLER
+-- ══════════════════════════════════════
+local lastClick = 0
+
+local function handleClick(mx, my)
+    local now = os.clock and os.clock() or 0
+    if now - lastClick < 0.2 then return end
+    lastClick = now
+
+    if not STATE.guiOpen then return end
+
+    -- title bar drag start
+    if mx >= PNL.x and mx <= PNL.x+PNL.w and my >= PNL.y and my <= PNL.y+TITLE_H then
+        PNL.dragging = true
+        PNL.dragOX = mx - PNL.x
+        PNL.dragOY = my - PNL.y
+        return
+    end
+
+    -- tab clicks
+    for i, t in pairs(tabDrawings) do
+        if mx >= t.x and mx <= t.x+t.w and my >= t.y and my <= t.y+t.h then
+            PNL.tab = i
+            for j, t2 in pairs(tabDrawings) do
+                t2.bg.Color = (j==i) and C.tabOn or C.tabOff
+            end
+            renderButtons()
+            return
+        end
+    end
+
+    -- button clicks
+    for _, b in pairs(currentButtons) do
+        if mx >= b.x and mx <= b.x+b.w and my >= b.y and my <= b.y+b.h then
+            -- toggle
+            if b.key then
+                STATE[b.key] = not STATE[b.key]
+                -- ghost combo
+                if b.key == "ghost" then
+                    STATE.fly = STATE.ghost
+                    STATE.noclip = STATE.ghost
+                    STATE.invisible = STATE.ghost
+                end
+                -- size exclusivity
+                if b.key == "giant" and STATE.giant then STATE.tiny = false end
+                if b.key == "tiny" and STATE.tiny then STATE.giant = false end
+            end
+            -- actions
+            if b.action == "tp_loc" then
+                local loc = LOCATIONS[b.locIdx]
+                if loc then
+                    local root = getRoot()
+                    if root then pcall(function() root.Position = loc[2] end) end
+                end
+            end
+            if b.action == "tp_player" then
+                local p = b.playerObj
+                if p then
+                    local pc = tryGet(p,"Character")
+                    local pr = pc and pc:FindFirstChild("HumanoidRootPart")
+                    if pr then
+                        local root = getRoot()
+                        local pp = tryGet(pr,"Position")
+                        if root and pp then
+                            pcall(function() root.Position = Vector3.new(pp.X+3, pp.Y, pp.Z) end)
+                        end
+                    end
+                end
+            end
+            if b.action == "select_player" then
+                STATE.targetPlayer = b.playerObj
+            end
+            if b.action == "flyUp" then STATE.flySpeed = math.min(20, STATE.flySpeed + 0.5) end
+            if b.action == "flyDown" then STATE.flySpeed = math.max(0.5, STATE.flySpeed - 0.5) end
+            if b.action == "launch" then
+                local root = getRoot()
+                if root then
+                    pcall(function()
+                        root.AssemblyLinearVelocity = Vector3.new(
+                            math.random(-200,200), 800, math.random(-200,200)
+                        )
+                    end)
+                end
+            end
+            if b.action == "reset" then
+                local hum = getHum()
+                if hum then pcall(function() hum.Health = 0 end) end
+            end
+            renderButtons()
+            return
+        end
+    end
+end
+
+-- ══════════════════════════════════════
+--  FEATURE LOOPS
+-- ══════════════════════════════════════
+
+-- FLY: read camera direction + WASD, write Position every tick
+local function flyTick()
+    if not STATE.fly then return end
+    local root = getRoot()
+    if not root then return end
+    local pos = tryGet(root, "Position")
+    if not pos then return end
+    local camPos = tryGet(cam, "Position")
+    if not camPos then return end
+
+    -- calculate look direction (flat + vertical)
+    local lookTarget = pos -- fallback
+    pcall(function()
+        -- approximate forward from camera-to-character offset
+        local dx = pos.X - camPos.X
+        local dy = pos.Y - camPos.Y
+        local dz = pos.Z - camPos.Z
+        local mag = math.sqrt(dx*dx + dz*dz)
+        if mag < 0.01 then mag = 0.01 end
+        local fwdX = dx/mag
+        local fwdZ = dz/mag
+        -- right vector
+        local rightX = -fwdZ
+        local rightZ = fwdX
+
+        local mx, my, mz = 0, 0, 0
+        if iskeypressed(VK.W) then mx=mx+fwdX; mz=mz+fwdZ end
+        if iskeypressed(VK.S) then mx=mx-fwdX; mz=mz-fwdZ end
+        if iskeypressed(VK.D) then mx=mx+rightX; mz=mz+rightZ end
+        if iskeypressed(VK.A) then mx=mx-rightX; mz=mz-rightZ end
+        if iskeypressed(VK.SPACE) then my=my+1 end
+        if iskeypressed(VK.LSHIFT) then my=my-1 end
+
+        local newPos = Vector3.new(
+            pos.X + mx * STATE.flySpeed,
+            pos.Y + my * STATE.flySpeed,
+            pos.Z + mz * STATE.flySpeed
+        )
+        root.Position = newPos
+    end)
+    -- kill gravity
+    pcall(function() root.AssemblyLinearVelocity = Vector3.new(0,0,0) end)
+    pcall(function() root.Velocity = Vector3.new(0,0,0) end)
+end
+
+-- NOCLIP: set CanCollide false on all character parts
+local function noclipTick()
+    local c = tryGet(lp, "Character")
+    if not c then return end
+    pcall(function()
+        for _, part in pairs(c:GetDescendants()) do
+            local cls = tryGet(part, "ClassName")
+            if cls == "Part" or cls == "MeshPart" or cls == "UnionOperation" then
+                if STATE.noclip or STATE.ghost then
+                    trySet(part, "CanCollide", false)
+                end
+            end
+        end
+    end)
+end
+
+-- SPEED: boost walkspeed by writing Position forward
+local function speedTick()
+    if not STATE.speed then return end
+    local root = getRoot()
+    if not root then return end
+    if iskeypressed(VK.W) or iskeypressed(VK.S) or iskeypressed(VK.A) or iskeypressed(VK.D) then
+        local pos = tryGet(root, "Position")
+        local camPos = tryGet(cam, "Position")
+        if not pos or not camPos then return end
+        pcall(function()
+            local dx = pos.X - camPos.X
+            local dz = pos.Z - camPos.Z
+            local mag = math.sqrt(dx*dx + dz*dz)
+            if mag < 0.01 then return end
+            local fwdX, fwdZ = dx/mag, dz/mag
+            local rightX, rightZ = -fwdZ, fwdX
+            local mx, mz = 0, 0
+            if iskeypressed(VK.W) then mx=mx+fwdX; mz=mz+fwdZ end
+            if iskeypressed(VK.S) then mx=mx-fwdX; mz=mz-fwdZ end
+            if iskeypressed(VK.D) then mx=mx+rightX; mz=mz+rightZ end
+            if iskeypressed(VK.A) then mx=mx-rightX; mz=mz-rightZ end
+            root.Position = Vector3.new(
+                pos.X + mx * STATE.speedMult * 0.5,
+                pos.Y,
+                pos.Z + mz * STATE.speedMult * 0.5
+            )
+        end)
+    end
+end
+
+-- INF JUMP: when space pressed + not flying, boost Y
+local lastJump = 0
+local function infJumpTick()
+    if not STATE.infJump or STATE.fly then return end
+    if iskeypressed(VK.SPACE) then
+        local now = os.clock and os.clock() or 0
+        if now - lastJump > 0.15 then
+            lastJump = now
+            local root = getRoot()
+            if root then
+                pcall(function()
+                    root.AssemblyLinearVelocity = Vector3.new(0, 60, 0)
+                end)
+            end
+        end
+    end
+end
+
+-- GOD MODE: keep health maxed
+local function godTick()
+    if not STATE.godMode then return end
+    local hum = getHum()
+    if hum then
+        pcall(function() hum.Health = hum.MaxHealth end)
+    end
+end
+
+-- SIZE: write body scale NumberValues
+local function sizeTick()
+    local hum = getHum()
+    if not hum then return end
+    local function setScale(name, val)
+        local sv = hum:FindFirstChild(name)
+        if sv then pcall(function() sv.Value = val end) end
+    end
+    if STATE.giant then
+        setScale("BodyHeightScale", 5)
+        setScale("BodyWidthScale", 5)
+        setScale("BodyDepthScale", 5)
+        setScale("HeadScale", 4)
+    elseif STATE.tiny then
+        setScale("BodyHeightScale", 0.2)
+        setScale("BodyWidthScale", 0.2)
+        setScale("BodyDepthScale", 0.2)
+        setScale("HeadScale", 0.2)
+    else
+        setScale("BodyHeightScale", 1)
+        setScale("BodyWidthScale", 0.9)
+        setScale("BodyDepthScale", 0.95)
+        setScale("HeadScale", 1)
+    end
+end
+
+-- INVISIBLE: set transparency on all character parts
+local function invisTick()
+    local c = tryGet(lp, "Character")
+    if not c then return end
+    pcall(function()
+        for _, part in pairs(c:GetDescendants()) do
+            local cls = tryGet(part, "ClassName")
+            if cls == "Part" or cls == "MeshPart" or cls == "UnionOperation" then
+                if STATE.invisible or STATE.ghost then
+                    trySet(part, "Transparency", 1)
+                else
+                    local name = tryGet(part, "Name")
+                    if name ~= "HumanoidRootPart" then
+                        trySet(part, "Transparency", 0)
+                    end
+                end
+            end
+        end
+    end)
+end
+
+-- ORBIT: circle around target player
+local function orbitTick()
+    if not STATE.orbit or not STATE.targetPlayer then return end
+    local tc = tryGet(STATE.targetPlayer, "Character")
+    local tr = tc and tc:FindFirstChild("HumanoidRootPart")
+    if not tr then return end
+    local tp = tryGet(tr, "Position")
+    if not tp then return end
+    local root = getRoot()
+    if not root then return end
+    STATE.spinAngle = STATE.spinAngle + STATE.orbitSpeed * 0.05
+    local ox = math.cos(STATE.spinAngle) * STATE.orbitRadius
+    local oz = math.sin(STATE.spinAngle) * STATE.orbitRadius
+    pcall(function()
+        root.Position = Vector3.new(tp.X + ox, tp.Y + 2, tp.Z + oz)
+    end)
+end
+
+-- STALKER: follow target at fixed distance
+local function stalkerTick()
+    if not STATE.stalker or not STATE.targetPlayer then return end
+    local tc = tryGet(STATE.targetPlayer, "Character")
+    local tr = tc and tc:FindFirstChild("HumanoidRootPart")
+    if not tr then return end
+    local tp = tryGet(tr, "Position")
+    if not tp then return end
+    local root = getRoot()
+    if not root then return end
+    local mp = tryGet(root, "Position")
+    if not mp then return end
+    local d = dist3(mp, tp)
+    if d > STATE.stalkerDist then
+        -- move toward target
+        pcall(function()
+            local dx = tp.X - mp.X
+            local dz = tp.Z - mp.Z
+            local mag = math.sqrt(dx*dx + dz*dz)
+            if mag < 0.1 then return end
+            local step = math.min(d - STATE.stalkerDist + 1, 4)
+            root.Position = Vector3.new(
+                mp.X + (dx/mag)*step,
+                tp.Y,
+                mp.Z + (dz/mag)*step
+            )
+        end)
+    end
+end
+
+-- SPINBOT: rapidly rotate view
+local function spinBotTick()
+    if not STATE.spinBot then return end
+    mousemoverel(40, 0)
+end
+
+-- BLINK: tap forward teleport on E key
+local lastBlink = 0
+local function blinkTick()
+    if not STATE.blink then return end
+    if iskeypressed(VK.E) then
+        local now = os.clock and os.clock() or 0
+        if now - lastBlink > 0.12 then
+            lastBlink = now
+            local root = getRoot()
+            local camPos = tryGet(cam, "Position")
+            if root and camPos then
+                local pos = tryGet(root, "Position")
+                if pos then
+                    pcall(function()
+                        local dx = pos.X - camPos.X
+                        local dz = pos.Z - camPos.Z
+                        local mag = math.sqrt(dx*dx + dz*dz)
+                        if mag < 0.01 then return end
+                        root.Position = Vector3.new(
+                            pos.X + (dx/mag)*15,
+                            pos.Y + 1,
+                            pos.Z + (dz/mag)*15
+                        )
+                    end)
+                end
+            end
+        end
+    end
+end
+
+-- ══════════════════════════════════════
+--  ESP
+-- ══════════════════════════════════════
+local espDrawings = {}
+
+local function espTick()
+    -- cleanup old
+    for _, d in pairs(espDrawings) do pcall(function() d:Remove() end) end
+    espDrawings = {}
+    if not STATE.esp then return end
+
+    local root = getRoot()
+    local mp = root and tryGet(root, "Position")
+    if not mp then return end
+
+    for _, p in pairs(Players:GetPlayers()) do
+        if p ~= lp then
+            local pc = tryGet(p, "Character")
+            local pr = pc and pc:FindFirstChild("HumanoidRootPart")
+            if pr then
+                local pp = tryGet(pr, "Position")
+                if pp then
+                    -- head position (slightly above root)
+                    local headPos = Vector3.new(pp.X, pp.Y + 3, pp.Z)
+                    local feetPos = Vector3.new(pp.X, pp.Y - 3, pp.Z)
+                    local sp1, on1 = WorldToScreen(headPos)
+                    local sp2, on2 = WorldToScreen(feetPos)
+                    if on1 and on2 then
+                        local d = dist3(mp, pp)
+                        local isTarget = (STATE.targetPlayer == p)
+                        local col = isTarget and Color3.fromRGB(255,60,60) or Color3.fromRGB(80,255,160)
+
+                        -- box
+                        local boxH = math.abs(sp2.Y - sp1.Y)
+                        local boxW = boxH * 0.5
+                        local box = Drawing.new("Square")
+                        box.Position = Vector2.new(sp1.X - boxW/2, sp1.Y)
+                        box.Size = Vector2.new(boxW, boxH)
+                        box.Color = col
+                        box.Filled = false
+                        box.Visible = true
+                        box.ZIndex = 150
+                        espDrawings[#espDrawings+1] = box
+
+                        -- name + distance
+                        local txt = Drawing.new("Text")
+                        txt.Text = p.Name .. " [" .. math.floor(d) .. "m]"
+                        txt.Position = Vector2.new(sp1.X, sp1.Y - 16)
+                        txt.Color = col
+                        txt.Font = Drawing.Fonts.System
+                        txt.Size = 13
+                        txt.Outline = true
+                        txt.Center = true
+                        txt.Visible = true
+                        txt.ZIndex = 151
+                        espDrawings[#espDrawings+1] = txt
+
+                        -- health bar
+                        local hum = pc:FindFirstChildOfClass("Humanoid")
+                        if hum then
+                            local hp = tryGet(hum,"Health") or 0
+                            local mhp = tryGet(hum,"MaxHealth") or 100
+                            local pct = math.clamp(hp/mhp, 0, 1)
+                            local hpBar = Drawing.new("Line")
+                            hpBar.From = Vector2.new(sp1.X - boxW/2 - 4, sp2.Y)
+                            hpBar.To = Vector2.new(sp1.X - boxW/2 - 4, sp2.Y - boxH * pct)
+                            hpBar.Color = Color3.fromRGB(255*(1-pct), 255*pct, 0)
+                            hpBar.Thickness = 2
+                            hpBar.Visible = true
+                            hpBar.ZIndex = 150
+                            espDrawings[#espDrawings+1] = hpBar
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- TRAIL: draw lines behind player
+local trailPoints = {}
+local function trailTick()
+    if not STATE.trail then return end
+    local root = getRoot()
+    if not root then return end
+    local pos = tryGet(root, "Position")
+    if not pos then return end
+    trailPoints[#trailPoints+1] = pos
+    if #trailPoints > 200 then table.remove(trailPoints, 1) end
+end
+
+local trailDrawings = {}
+local function renderTrail()
+    for _, d in pairs(trailDrawings) do pcall(function() d:Remove() end) end
+    trailDrawings = {}
+    if not STATE.trail or #trailPoints < 2 then return end
+    for i = 2, #trailPoints do
+        local sp1, on1 = WorldToScreen(trailPoints[i-1])
+        local sp2, on2 = WorldToScreen(trailPoints[i])
+        if on1 and on2 then
+            local hue = ((i / #trailPoints) * 360) % 360
+            local r = math.abs(math.sin(math.rad(hue))) * 255
+            local g = math.abs(math.sin(math.rad(hue + 120))) * 255
+            local b = math.abs(math.sin(math.rad(hue + 240))) * 255
+            local ln = Drawing.new("Line")
+            ln.From = Vector2.new(sp1.X, sp1.Y)
+            ln.To = Vector2.new(sp2.X, sp2.Y)
+            ln.Color = Color3.fromRGB(r, g, b)
+            ln.Thickness = 2
+            ln.Visible = true
+            ln.ZIndex = 140
+            trailDrawings[#trailDrawings+1] = ln
+        end
+    end
+end
+
+-- ══════════════════════════════════════
+--  MAIN LOOP
+-- ══════════════════════════════════════
+local refreshTimer = 0
+
+local function mainLoop()
+    while running do
+        -- F4 toggle GUI
+        if iskeypressed(VK.F4) then
+            while iskeypressed(VK.F4) do wait(0.03) end
+            STATE.guiOpen = not STATE.guiOpen
+            setUIVisible(STATE.guiOpen)
+            if STATE.guiOpen then renderButtons() end
+        end
+
+        -- mouse handling for UI
+        if STATE.guiOpen then
+            local mx = tryGet(Mouse, "X") or 0
+            local my = tryGet(Mouse, "Y") or 0
+            -- try reading mouse from the Mouse class
+            pcall(function()
+                local m = lp:GetMouse()
+                mx = m.X
+                my = m.Y
+            end)
+
+            if ismouse1pressed() then
+                if PNL.dragging then
+                    PNL.x = mx - PNL.dragOX
+                    PNL.y = my - PNL.dragOY
+                    repositionUI()
+                    renderButtons()
+                else
+                    handleClick(mx, my)
+                end
+            else
+                if PNL.dragging then
+                    PNL.dragging = false
+                end
+            end
+        end
+
+        -- feature ticks
+        flyTick()
+        noclipTick()
+        speedTick()
+        infJumpTick()
+        godTick()
+        orbitTick()
+        stalkerTick()
+        spinBotTick()
+        blinkTick()
+        trailTick()
+
+        -- slower ticks
+        refreshTimer = refreshTimer + 1
+        if refreshTimer % 3 == 0 then
+            sizeTick()
+            invisTick()
+        end
+        if refreshTimer % 5 == 0 then
+            espTick()
+            renderTrail()
+        end
+        -- refresh player list if on players tab
+        if refreshTimer % 40 == 0 and PNL.tab == 3 and STATE.guiOpen then
+            renderButtons()
+        end
+
+        wait(0.03)
+    end
+end
+
+-- ══════════════════════════════════════
+--  CLEANUP
+-- ══════════════════════════════════════
+local function cleanup()
+    running = false
+    for _, d in pairs(allDrawings) do pcall(function() d:Remove() end) end
+    for _, d in pairs(espDrawings) do pcall(function() d:Remove() end) end
+    for _, d in pairs(trailDrawings) do pcall(function() d:Remove() end) end
+    for _, b in pairs(currentButtons) do
+        pcall(function() b.bgDraw:Remove() end)
+        pcall(function() b.txtDraw:Remove() end)
+    end
+    -- reset character
+    pcall(function()
+        local hum = getHum()
+        if hum then
+            local s = {"BodyHeightScale","BodyWidthScale","BodyDepthScale","HeadScale"}
+            local d = {1, 0.9, 0.95, 1}
+            for i,n in pairs(s) do
+                local v = hum:FindFirstChild(n)
+                if v then v.Value = d[i] end
+            end
+        end
+        local c = tryGet(lp, "Character")
+        if c then
+            for _, p in pairs(c:GetDescendants()) do
+                local cls = tryGet(p,"ClassName")
+                if cls == "Part" or cls == "MeshPart" then
+                    local nm = tryGet(p,"Name")
+                    if nm ~= "HumanoidRootPart" then trySet(p,"Transparency",0) end
+                    trySet(p,"CanCollide",true)
+                end
+            end
+        end
+    end)
+    print("[TrollGUI] Cleaned up")
+end
+
+-- ══════════════════════════════════════
+--  START
+-- ══════════════════════════════════════
+buildUI()
+renderButtons()
+notify("Troll GUI loaded. F4 to toggle.", "TrollGUI", 6)
+
+spawn(function()
+    local ok, err = pcall(mainLoop)
+    if not ok then print("[TrollGUI] Error: " .. tostring(err)) end
+    cleanup()
+end)
+
+return cleanup
